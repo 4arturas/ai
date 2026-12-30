@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Agent learning loop</title>
+<link rel="icon" href="data:," />
+<link rel="stylesheet" href="https://unpkg.com/@xyflow/react@13.1.0/dist/style.css" />
+<!-- The conditional build styles only what is inside .pico, so the antd modal keeps its own look. -->
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@picocss/pico@2.1.1/css/pico.conditional.min.css" />
+<style>
+  html, body, #root { height: 100%; margin: 0; background: #f8fafc; }
+  /* Pico grows the root font on wide screens; a fixed size keeps the text inside the blocks. */
+  :root { --pico-font-size: 15px; }
+  .pico { background: transparent; }
+  .pico article { width: 280px; min-height: 200px; margin: 0; border-top: 4px solid var(--accent); }
+  .pico article p { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; margin: 0; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script src="https://unpkg.com/@babel/standalone@7.25.9/babel.min.js"></script>
+<script type="text/babel" data-type="module" data-presets="react">
+import React, { useState } from 'https://esm.sh/react@19';
+import { createRoot } from 'https://esm.sh/react-dom@19/client';
+import { Modal, Tag, Typography, Descriptions } from 'https://esm.sh/antd@6.4.4?bundle&deps=react@19,react-dom@19';
+import { ReactFlow, Background, Controls, Panel, Handle, Position, MarkerType, useNodesState } from 'https://esm.sh/@xyflow/react@13.1.0?deps=react@19,react-dom@19';
+
+const STEPS = [
+  { id: 'observe', icon: '🔎', title: 'OBSERVE', kind: 'step 1', color: '#2563eb', x: 0, y: 0, inputs: ['bottom'], outputs: ['right'],
+    prompt: 'OBSERVE. You are an AI agent. Your goal is, current Goal. Your past actions, past Actions. Please analyze the current situation and provide information to help achieve the goal.' },
+  { id: 'think', icon: '💡', title: 'THINK', kind: 'step 2', color: '#7c3aed', x: 380, y: 0, inputs: ['left'], outputs: ['right'],
+    prompt: 'THINK. Based on this observation. Please think through the best next step to achieve, current Goal. Consider your past actions, past Actions.' },
+  { id: 'decide', icon: '🎯', title: 'DECIDE', kind: 'step 3', color: '#d97706', x: 760, y: 0, inputs: ['left'], outputs: ['bottom'],
+    prompt: 'DECIDE. Based on this thought. Please suggest the best action to take to achieve: current Goal. Available actions are, agent actions. Respond with a JSON object in this format.' },
+  { id: 'act', icon: '⚙️', title: 'ACT', kind: 'action + result', color: '#475569', x: 760, y: 320, inputs: ['top'], outputs: ['left'],
+    text: 'The harness runs the chosen action and records the real result, errors included.' },
+  { id: 'learn', icon: '📝', title: 'LEARN', kind: 'step 4', color: '#0891b2', x: 380, y: 320, inputs: ['right'], outputs: ['top', 'left'],
+    prompt: 'LEARN. From this action. And this result. Please identify any patterns or lessons that could be useful for achieving: current Goal.' },
+  { id: 'done', icon: '🏁', title: 'Done', kind: 'end', color: '#16a34a', x: 0, y: 320, inputs: ['right'], outputs: [],
+    text: 'The goal is reached: final result and the lessons worth keeping.' },
+];
+
+const LINKS = [
+  ['observe', 'think', '#2563eb'],
+  ['think', 'decide', '#7c3aed'],
+  ['decide', 'act', '#d97706', 'Action JSON', 'bottom', 'top'],
+  ['act', 'learn', '#475569', 'Result', 'left', 'right'],
+  ['learn', 'observe', '#0891b2', 'Goal not reached', 'top', 'bottom', true],
+  ['learn', 'done', '#16a34a', 'Goal reached', 'left', 'right'],
+];
+
+const SIDE = { left: Position.Left, right: Position.Right, top: Position.Top, bottom: Position.Bottom };
+
+const StepNode = ({ data }) => (
+  <div className="pico">
+    {data.inputs.map((s) => <Handle key={s} id={s} type="target" position={SIDE[s]} />)}
+    <article style={{ '--accent': data.color }}>
+      <header>{data.icon} <strong>{data.title}</strong> <Tag color={data.color}>{data.kind}</Tag></header>
+      <p>{data.prompt || data.text}</p>
+    </article>
+    {data.outputs.map((s) => <Handle key={s} id={s} type="source" position={SIDE[s]} />)}
+  </div>
+);
+const nodeTypes = { step: StepNode };
+
+const initialNodes = STEPS.map((s) => ({ id: s.id, type: 'step', position: { x: s.x, y: s.y }, data: s }));
+// smoothstep keeps every segment horizontal or vertical and bends where it has to.
+const edges = LINKS.map(([source, target, color, label, sourceHandle = 'right', targetHandle = 'left', dashed]) => ({
+  id: `${source}-${target}`, source, target, sourceHandle, targetHandle, label,
+  type: 'smoothstep', pathOptions: { borderRadius: 6, offset: 30 },
+  style: { stroke: color, strokeWidth: 2, strokeDasharray: dashed ? '6 5' : undefined },
+  markerEnd: { type: MarkerType.ArrowClosed, color },
+  labelStyle: { fill: color, fontWeight: 600 },
+  labelBgPadding: [6, 3], labelBgBorderRadius: 8,
+}));
+
+const titleOf = (id) => STEPS.find((s) => s.id === id).title;
+const around = (id) => ({
+  from: LINKS.filter((l) => l[1] === id).map((l) => `${titleOf(l[0])}${l[3] ? ` (${l[3]})` : ''}`).join(', ') || '-',
+  to: LINKS.filter((l) => l[0] === id).map((l) => `${titleOf(l[1])}${l[3] ? ` (${l[3]})` : ''}`).join(', ') || '-',
+});
+
+const StepModal = ({ step, onClose }) => (
+  <Modal open={Boolean(step)} onCancel={onClose} footer={null} width={640} destroyOnHidden
+    title={step && <>{step.icon} {step.title} <Tag color={step.color}>{step.kind}</Tag></>}>
+    {step && (
+      <Descriptions column={1} size="small" bordered items={[
+        { key: 'p', label: step.prompt ? 'Prompt' : 'What happens', children: <Typography.Paragraph copyable={Boolean(step.prompt)} style={{ margin: 0 }}>{step.prompt || step.text}</Typography.Paragraph> },
+        { key: 'f', label: 'Comes from', children: around(step.id).from },
+        { key: 't', label: 'Goes to', children: around(step.id).to },
+      ]} />
+    )}
+  </Modal>
+);
+
+const App = () => {
+  const [nodes, , onNodesChange] = useNodesState(initialNodes);
+  const [opened, setOpened] = useState(null);
+  return (
+    <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} onNodesChange={onNodesChange} nodesConnectable={false}
+      onNodeClick={(_e, n) => setOpened(n.data)} fitView fitViewOptions={{ padding: '120px', maxZoom: 0.85 }} proOptions={{ hideAttribution: true }}>
+      <Panel position="top-left" className="pico">
+        <hgroup><h4>🔁 Agent learning loop</h4><p>Drag the blocks, click one for its prompt.</p></hgroup>
+      </Panel>
+      <Background gap={20} />
+      <Controls showInteractive={false} />
+      <StepModal step={opened} onClose={() => setOpened(null)} />
+    </ReactFlow>
+  );
+};
+
+createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
